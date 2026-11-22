@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # Package the built kernel RPMs into a minimal, FROM-able OCI image with the
-# RPMs at the image root. The tishy-deck build bind-mounts this image's
-# filesystem and installs the RPMs (see ../tishy/Containerfile.deck).
+# RPMs at the image root. The tishy build bind-mounts this image's filesystem
+# and installs the RPMs (see ../tishy/Containerfile).
 
 set -euo pipefail
 
-FEDORA_VERSION=${FEDORA_VERSION:-43}
+FEDORA_VERSION=${FEDORA_VERSION:-45}
 RPM_DIR=${RPM_DIR:-./rpms}
 KERNEL_VERSION=$(tr -d '[:space:]' < KERNEL_VERSION)
 

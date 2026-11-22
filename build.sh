@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 #
-# Build the OGC + tishy-FRL kernel RPMs. Runs inside a Fedora environment (a
-# fedora:NN container in CI and via build-local.sh; see that script for local
-# use). Produces binary kernel RPMs in ./rpms/.
+# Build the OGC kernel RPMs with the tishy patches. Runs inside a Fedora
+# environment (a fedora:NN container in CI and via build-local.sh; see that
+# script for local use). Produces binary kernel RPMs in ./rpms/.
 #
 # Environment:
 #   OGC_VERSION   OGC kernel tag to build (default: contents of KERNEL_VERSION)
 #   BUILDNUM      RPM build number for Release (default: 1)
 #   JOBS          parallel make jobs (default: nproc)
 #   CCACHE_DIR    if set, compile through ccache (big speedup on rebuilds)
+#   CCACHE_MAX_SIZE  ccache size limit (default: 15G)
 #   SKIP_DEPS     if set to 1, skip `dnf builddep` (deps already installed)
 
 set -euo pipefail
@@ -44,6 +45,7 @@ mkdir -p "$TOPDIR/SPECS"
 sed \
     -e "s/@@BASEKVER@@/${BASE_KVER}/" \
     -e "s/@@STABLEKVER@@/${STABLE_KVER}/" \
+    -e "s/@@RCVER@@/none/" \
     -e "s/@@OGCVER@@/${OGC_REV}/" \
     -e "s/@@BUILDNUM@@/${BUILDNUM}/" \
     fedora/kernel.spec > "$TOPDIR/SPECS/kernel.spec"
@@ -74,37 +76,69 @@ gpg --import public.key
 xz -dc "linux-${TAR_KVER}.tar.xz" | gpg --verify "linux-${TAR_KVER}.tar.sign" -
 gpg --verify monolithic.patch.sig monolithic.patch
 
-# Generate the merged config on a monolithic-patched tree, then olddefconfig it
-# to catch config problems before the long build. The FRL patches add no Kconfig
+# Run olddefconfig over fedora/config on a monolithic-patched tree, so config
+# problems show up before the long build. The tishy patches add no Kconfig
 # symbols, so they are applied only inside rpmbuild %prep.
 rm -rf "linux-${TAR_KVER}"
 tar -xf "linux-${TAR_KVER}.tar.xz"
 ( cd "linux-${TAR_KVER}" && patch -Np1 < ../monolithic.patch )
-python3 merge-config.py \
-    --config fedora/config \
-    --set config/fedora.config.set --set config/ogc.config.set \
-    --unset config/fedora.config.unset --unset config/ogc.config.unset \
-    --unset config/tishy.config.unset \
-    --output "linux-${TAR_KVER}/.config"
+cp fedora/config "linux-${TAR_KVER}/.config"
 ( cd "linux-${TAR_KVER}" && make olddefconfig )
+
+# fedora/config is the config of the Bazzite kernel that this build replaces, so
+# olddefconfig should change little beyond toolchain versions. Show what it did
+# change, so that a surprise is visible in the build log.
+echo "Config changes made by olddefconfig (empty means none):"
+diff <(grep -v '^#' fedora/config | sort) \
+    <(grep -v '^#' "linux-${TAR_KVER}/.config" | sort) || true
 
 # Assemble the rpmbuild tree and build.
 mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SRPMS}
 cp "linux-${TAR_KVER}.tar.xz" "$TOPDIR/SOURCES/"
 cp monolithic.patch "$TOPDIR/SOURCES/"
 cp fedora/kvm_stat.logrotate "$TOPDIR/SOURCES/"
-cp patches/0001-fix-amd-color-manager.patch "$TOPDIR/SOURCES/"
-cp patches/0002-fix-dc-plane-cm-build-error.patch "$TOPDIR/SOURCES/"
-cp patches/0003-hdmi-frl.patch "$TOPDIR/SOURCES/"
-cp patches/0004-hdmi-vrr.patch "$TOPDIR/SOURCES/"
+cp patches/*.patch "$TOPDIR/SOURCES/"
 cp "linux-${TAR_KVER}/.config" "$TOPDIR/SOURCES/config"
 
 if [ -n "${CCACHE_DIR:-}" ]; then
     export PATH="/usr/lib64/ccache:${PATH}"
     export CCACHE_DIR
-    ccache --max-size=15G >/dev/null 2>&1 || true
+    ccache --max-size="${CCACHE_MAX_SIZE:-15G}" >/dev/null 2>&1 || true
     echo "ccache enabled (dir: ${CCACHE_DIR})"
 fi
+
+# The spec writes HMAC files for vmlinuz with sha512hmac from libkcapi, which
+# computes the HMAC through the kernel's AF_ALG socket interface. AF_ALG is
+# deprecated, and since Linux 7.3 the kernel only lets privileged callers use
+# hmac(sha512) through it, so sha512hmac fails in a rootless container on a 7.3
+# host. Put a userspace replacement first in PATH instead. It produces the same
+# output as sha512hmac: HMAC-SHA512 with libkcapi's fixed hmaccalc key
+# ("FIPS-FTW-RHT2009"), then two spaces and the file name.
+#
+# Only FIPS mode checks these files. (Bazzite's own copy is already stale,
+# because ublue signs vmlinuz for Secure Boot after the HMAC is computed.)
+hmac_shim_dir="${TOPDIR}/sha512hmac-shim"
+mkdir -p "$hmac_shim_dir"
+cat > "${hmac_shim_dir}/sha512hmac" <<'EOF'
+#!/usr/bin/bash
+set -euo pipefail
+if [ "$#" -eq 0 ]; then
+    echo "sha512hmac (kernel-tishy replacement): expected one or more file names" >&2
+    exit 1
+fi
+for file in "$@"; do
+    case "$file" in
+    -*)
+        echo "sha512hmac (kernel-tishy replacement): options aren't supported, got ${file}" >&2
+        exit 1
+        ;;
+    esac
+    digest=$(openssl dgst -sha512 -mac HMAC -macopt key:FIPS-FTW-RHT2009 -r "$file")
+    printf '%s  %s\n' "${digest%% *}" "$file"
+done
+EOF
+chmod +x "${hmac_shim_dir}/sha512hmac"
+export PATH="${hmac_shim_dir}:${PATH}"
 
 JOBS="${JOBS:-$(nproc)}"
 rpmbuild --define "_topdir ${TOPDIR}" --define "_smp_mflags -j${JOBS}" \
@@ -112,7 +146,7 @@ rpmbuild --define "_topdir ${TOPDIR}" --define "_smp_mflags -j${JOBS}" \
 
 # Collect the binary kernel RPMs (excluding debug packages) for packaging.
 # Clean first: a leftover rpms/ from a previous build would put two kernel
-# versions in the OCI image and break the tishy-deck install glob.
+# versions in the OCI image and break the tishy install glob.
 rm -rf rpms
 mkdir -p rpms
 find "$TOPDIR/RPMS" -type f -name 'kernel-*.rpm' \

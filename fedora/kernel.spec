@@ -36,17 +36,25 @@ Summary: The Linux Kernel with Open Gaming Collective (OGC) patches
 
 %define _basekver @@BASEKVER@@
 %define _stablekver @@STABLEKVER@@
+%define _rcver @@RCVER@@
+
+%if "%{_rcver}" == "none"
 %if %{_stablekver} == 0
 %define _tarkver %{_basekver}
 %else
 %define _tarkver %{_basekver}.%{_stablekver}
+%endif
+%define _rcrel %{nil}
+%else
+%define _tarkver %{_basekver}-%{_rcver}
+%define _rcrel .%{_rcver}
 %endif
 
 Version: %{_basekver}.%{_stablekver}
 
 %define ogcver @@OGCVER@@
 %define buildnum @@BUILDNUM@@
-Release: ogc%{ogcver}.%{buildnum}%{?dist}
+Release: ogc%{ogcver}%{_rcrel}.%{buildnum}%{?dist}
 
 # Define rawhide fedora version
 %define _rawhidever 44
@@ -70,11 +78,9 @@ ExcludeArch:    %{ix86}
 # Stable patches
 Patch0: monolithic.patch
 
-# tishy HDMI FRL + VRR patches (see ../patches/README.md for provenance)
-Patch1: 0001-fix-amd-color-manager.patch
-Patch2: 0002-fix-dc-plane-cm-build-error.patch
-Patch3: 0003-hdmi-frl.patch
-Patch4: 0004-hdmi-vrr.patch
+# Patches that tishy carries on top of OGC's. See ../patches/README.md for
+# what each one fixes.
+Patch1: 0001-drm-amd-display-Abort-DPMS-ON-when-enabling-the-link-fails.patch
 
 %define __spec_install_post /usr/lib/rpm/brp-compress || :
 %define debug_package %{nil}
@@ -118,7 +124,9 @@ BuildRequires: lvm2
 BuildRequires: net-tools, hostname, bc, elfutils-devel
 BuildRequires: nss-tools
 BuildRequires: numactl-devel
+%if 0%{?fedora}
 BuildRequires: opencsd-devel >= 1.0.0
+%endif
 BuildRequires: openssl
 BuildRequires: openssl-devel
 BuildRequires: pciutils-devel
@@ -130,7 +138,9 @@ BuildRequires: python3-pyyaml
 BuildRequires: rpm-build, elfutils
 BuildRequires: rsync
 BuildRequires: rust, rust-src, bindgen
+%if 0%{?fedora}
 BuildRequires: sparse
+%endif
 BuildRequires: systemd-boot-unsigned
 BuildRequires: systemd-udev >= 252-1
 # For systemd-repart
@@ -340,11 +350,9 @@ analysing the logical and timing behavior of Linux.
 # Apply OGC patch
 patch -p1 -i %{PATCH0}
 
-# Apply tishy HDMI FRL + VRR patches on top of the OGC base
+# Apply the tishy patches after the OGC patch, because they're written
+# against the OGC tree.
 patch -p1 -i %{PATCH1}
-patch -p1 -i %{PATCH2}
-patch -p1 -i %{PATCH3}
-patch -p1 -i %{PATCH4}
 
 # Fetch the config and move it to the proper directory
 cp %{SOURCE1} .config
@@ -962,24 +970,13 @@ fi
 %{_bindir}/hwnoise
 %{_bindir}/osnoise
 %{_bindir}/timerlat
-%{_mandir}/man1/rtla-hwnoise.1.gz
-%{_mandir}/man1/rtla-osnoise-hist.1.gz
-%{_mandir}/man1/rtla-osnoise-top.1.gz
-%{_mandir}/man1/rtla-osnoise.1.gz
-%{_mandir}/man1/rtla-timerlat-hist.1.gz
-%{_mandir}/man1/rtla-timerlat-top.1.gz
-%{_mandir}/man1/rtla-timerlat.1.gz
 %{_mandir}/man1/rtla.1.gz
+%{_mandir}/man1/rtla-*.1.gz
 
 %files -n rv
 %{_bindir}/rv
-%{_mandir}/man1/rv-list.1.gz
-%{_mandir}/man1/rv-mon-wip.1.gz
-%{_mandir}/man1/rv-mon-wwnr.1.gz
-%{_mandir}/man1/rv-mon.1.gz
-%{_mandir}/man1/rv-mon-sched.1.gz
-%{_mandir}/man1/rv-mon-stall.1.gz
 %{_mandir}/man1/rv.1.gz
+%{_mandir}/man1/rv-*.1.gz
 
 %files
 

@@ -1,9 +1,13 @@
 # kernel-tishy
 
-Custom kernel for [tishy-deck](https://github.com/sunshowers/tishy): an
+Custom kernel for [tishy](https://github.com/sunshowers/tishy): the
 [OpenGamingCollective (OGC)](https://github.com/OpenGamingCollective/kernel-packages)
-Fedora kernel with AMD HDMI FRL + VRR patches layered on top, published as a
-FROM-able OCI image.
+Fedora kernel that Bazzite ships, with a few upstream fixes layered on top,
+published as a FROM-able OCI image.
+
+The goal is to differ from Bazzite's kernel only by the patches in
+[`patches/`](patches/README.md). The kernel version, the spec and the config
+all match what Bazzite ships for that version.
 
 ## What it builds
 
@@ -12,61 +16,80 @@ FROM-able OCI image.
 2. Downloads and verifies the OGC `monolithic.patch` for the matching
    `v<version>-ogc<rev>` tag from
    [`OpenGamingCollective/linux`](https://github.com/OpenGamingCollective/linux).
-3. Applies the OGC patch, then the tishy HDMI FRL + VRR patches (see
-   [`patches/README.md`](patches/README.md)).
-4. Merges the Fedora + OGC config fragments and builds RPMs from
-   [`fedora/kernel.spec`](fedora/kernel.spec).
-5. Packages the RPMs into `ghcr.io/sunshowers/kernel-tishy:latest-f43-x86_64`
-   (RPMs at the image root), which the tishy-deck build consumes.
+3. Applies the OGC patch, then the tishy patches.
+4. Builds RPMs from [`fedora/kernel.spec`](fedora/kernel.spec) with the config
+   in [`fedora/config`](fedora/config).
+5. Packages the RPMs into `ghcr.io/sunshowers/kernel-tishy:latest-f45-x86_64`
+   (RPMs at the image root), which the tishy build consumes.
 
-The kernel version is pinned in [`KERNEL_VERSION`](KERNEL_VERSION)
-(currently `7.1.3-ogc3`) and can be overridden via the workflow dispatch input.
+The kernel version is pinned in [`KERNEL_VERSION`](KERNEL_VERSION) and can be
+overridden via the workflow dispatch input.
+
+The RPMs have exactly the same name, version and release as Bazzite's (for
+example, `kernel-core-7.3.4-ogc8.1.fc45`), and tishy installs them with `dnf5
+reinstall`. This is on purpose. Bazzite ships prebuilt kernel modules (the
+`kmod-*` packages, such as `xone` and `v4l2loopback`) that are built for its
+exact kernel release, and the kernel refuses to load a module whose release
+string doesn't match. Keeping the release the same lets those modules keep
+loading. (This kernel doesn't require module signatures, and those modules
+already load unsigned on Bazzite's own kernel.)
+
+Because the release is the same, `uname -r` can't tell the two kernels apart.
+To check which one is running, look at the build host and date in
+`/proc/version`, or run `rpm -q --qf '%{BUILDHOST} %{BUILDTIME:date}\n'
+kernel-core`.
+
+Bazzite's kernel version has to match `KERNEL_VERSION` exactly. When Bazzite
+moves to a new kernel, `dnf5 reinstall` fails and the tishy build stops, until
+this repo is updated to the same version.
 
 ## Layout
 
 ```
-KERNEL_VERSION              OGC tag to build (e.g. 7.1.3-ogc3)
+KERNEL_VERSION              OGC tag to build (e.g. 7.3.4-ogc8)
 public.key                  OGC monolithic.patch signing key
-fedora/kernel.spec          OGC Fedora kernel spec + tishy FRL patches
-fedora/config               base kernel config (see "Config provenance")
-config/*.config.{set,unset} Fedora + OGC + tishy config fragments
-patches/                    HDMI FRL + VRR patches (see patches/README.md)
+fedora/kernel.spec          OGC's Fedora kernel spec, plus the tishy patches
+fedora/config               kernel config (see "Config provenance")
+patches/                    tishy patches (see patches/README.md)
 build.sh                    build core, shared by CI and local builds
 build-local.sh              local build via podman + fedora container
-merge-config.py             config fragment merge (kernel-configurator logic)
 oci.sh                      packages built RPMs into the scratch OCI image
 .github/workflows/build.yml CI: build RPMs, package + push OCI image
 ```
 
-## Config provenance
+## Spec and config provenance
 
-`fedora/config` is **not** OGC kernel-packages' current `fedora/config`. Their
-commit `33f30ad` ("chore: Update Fedora kernel config", 2026-06-29) regenerated
-the file and dropped ~1,573 previously-enabled options; after `make
-olddefconfig` resolves defaults, ~525 stay silently off, including
-`CONFIG_IA32_EMULATION` (32-bit binaries — Steam), `CONFIG_KVM_AMD`/
-`CONFIG_KVM_INTEL`, IOMMU support, and most AMD ACP audio codecs. Every OGC
-artifact tagged `v7.1.2-ogc1` or later is built from the broken config; the
-last good config is commit `ea2f210` (2026-05-18), which produced the
-`7.0.9-ogc3.2` builds that Bazzite ships (Bazzite consumes OGC's prebuilt
-artifacts via `ublue-os/akmods` and has no kernel config of its own).
+`fedora/kernel.spec` is OGC kernel-packages' `fedora/kernel.spec` as of commit
+`cd80e50c` (2026-11-12), with the `Patch1` declaration and `%prep` step for
+the tishy patch added.
 
-Instead, `fedora/config` here is the complete resolved config of a known-good
-OGC build (`7.0.9-ogc3.2.fc44`, extracted from `/proc/config.gz` on a running
-machine; see the file's header) — i.e., OGC's `ea2f210` config after
-`olddefconfig`. On version bumps, `make olddefconfig` resolves new options with
-their defaults — same as OGC's own flow. If OGC fixes their config upstream,
-re-vendoring it is fine after diffing for the options above.
+`fedora/config` is the config of the Bazzite kernel being replaced,
+`7.3.4-ogc8.1.fc45`, copied from `/usr/lib/modules/<version>/config` on a
+machine running it. `build.sh` runs `make olddefconfig` over it and prints
+every option that changes, which for a matching kernel version should only be
+toolchain version strings.
+
+An earlier version of this repo vendored a 7.0.9 config, because OGC's
+regenerated config for 7.1 had silently dropped `CONFIG_IA32_EMULATION`, KVM
+and IOMMU support. The 7.3.4 config that Bazzite ships has all of these
+enabled again.
 
 ## Building a new version
 
-Update [`KERNEL_VERSION`](KERNEL_VERSION) to a published
-`OpenGamingCollective/linux` tag and push, or run the workflow manually with the
-`version` input. See the `update-kernel` skill in the tishy repo for the full
-procedure, including refreshing the FRL patches.
+1. Update [`KERNEL_VERSION`](KERNEL_VERSION) to a published
+   `OpenGamingCollective/linux` tag, and check that the release has
+   `monolithic.patch`, `monolithic.patch.sig` and `public.key` assets.
+2. Replace `fedora/config` with the config of the Bazzite kernel for that
+   version, and update `fedora/kernel.spec` from OGC kernel-packages if it has
+   changed.
+3. Check that each patch in `patches/` still applies, and drop any that have
+   been fixed upstream.
 
 ## Secure Boot
 
-The kernel modules are signed with an ephemeral key generated at build time; the
-`vmlinuz` is not signed for Secure Boot. Run with Secure Boot disabled, or
-enroll a custom key.
+The kernel modules are signed with an ephemeral key generated at build time,
+and the `vmlinuz` is not signed for Secure Boot. Run with Secure Boot disabled,
+or enroll a custom key.
+
+This is a difference from Bazzite's kernel, whose `vmlinuz` is signed with
+Universal Blue's Secure Boot key after OGC builds it.
