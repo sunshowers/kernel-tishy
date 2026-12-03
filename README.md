@@ -64,14 +64,14 @@ oci.sh                      packages built RPMs into the scratch OCI image
 the tishy patch added.
 
 `fedora/config` is the config of the Bazzite kernel being replaced,
-`7.3.4-ogc8.1.fc45`, copied from `/usr/lib/modules/<version>/config` on a
-machine running it. `build.sh` runs `make olddefconfig` over it and prints
+`7.3.5-ogc3.1.fc45`, copied from `/usr/lib/modules/<version>/config` in the
+Bazzite image. `build.sh` runs `make olddefconfig` over it and prints
 every option that changes, which for a matching kernel version should only be
 toolchain version strings.
 
 An earlier version of this repo vendored a 7.0.9 config, because OGC's
 regenerated config for 7.1 had silently dropped `CONFIG_IA32_EMULATION`, KVM
-and IOMMU support. The 7.3.4 config that Bazzite ships has all of these
+and IOMMU support. The 7.3.5 config that Bazzite ships has all of these
 enabled again.
 
 ## Building a new version
