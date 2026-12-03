@@ -51,6 +51,12 @@ sed \
     fedora/kernel.spec > "$TOPDIR/SPECS/kernel.spec"
 
 if [ "${SKIP_DEPS:-0}" != "1" ]; then
+    # The fedora container image can lag behind the repos. builddep then
+    # upgrades only the libraries that the -devel packages pull in, and leaves
+    # the matching tools behind. For example, libzstd-devel upgrades libzstd
+    # but not zstd, and the old zstd command refuses to run against the new
+    # library. Upgrade everything first so the two always match.
+    dnf -y upgrade
     dnf -y builddep "$TOPDIR/SPECS/kernel.spec"
     dnf -y install gnupg2 wget python3
     [ -n "${CCACHE_DIR:-}" ] && dnf -y install ccache
