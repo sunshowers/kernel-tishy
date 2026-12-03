@@ -145,6 +145,15 @@ jobs:
             "localhost/kernel-f${{ matrix.fedora_version }}" \
             "docker://${REPO}:latest-f${{ matrix.fedora_version }}-x86_64"
 
+      # attest-build-provenance reads registry credentials from
+      # ~/.docker/config.json, and podman login doesn't write to that file.
+      - name: Login to GitHub Container Registry for attestation
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Attest OCI provenance
         uses: actions/attest-build-provenance@v3
         with:
